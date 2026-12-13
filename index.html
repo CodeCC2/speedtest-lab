@@ -342,7 +342,7 @@ function guessDevice() {
 
 let g = null, gpuErr = '';
 try { g = initGL(); if (!g) gpuErr = 'เบราว์เซอร์นี้ไม่รองรับ WebGL2'; } catch (e) { gpuErr = 'GPU error: ' + e.message; }
-if (g) { setScene(g, STAGES[0]); drawFrame(g, 0); present(g); }
+if (g) { setScene(g, STAGES[0]); drawFrame(g, 0); present(g); } else document.querySelector('.stage').hidden = true;
 $('chips').innerHTML = [`${THREADS} threads`, g ? g.name : gpuErr, `render ${W}×${H}`]
   .map(s => `<span class="chip">${String(s).replace(/</g, '&lt;')}</span>`).join('');
 $('name').value = localStorage.getItem(KEY + ':name') || guessDevice();
