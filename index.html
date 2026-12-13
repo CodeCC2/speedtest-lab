@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>speedtest-lab</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0 auto;max-width:640px;padding:20px;background:#0d1117;color:#e6edf3;font:16px/1.5 system-ui,-apple-system,sans-serif}
+h1{font-size:22px;margin:0}
+#info{color:#8b949e;font-size:13px;margin:4px 0 16px;word-break:break-word}
+button{width:100%;padding:14px;font-size:17px;font-weight:600;border:0;border-radius:10px;background:#238636;color:#fff}
+button:disabled{background:#30363d;color:#8b949e}
+.card{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:14px;margin-top:12px}
+.label,.detail{color:#8b949e;font-size:13px}
+.score{font-size:32px;font-weight:700}
+.score,.detail{font-variant-numeric:tabular-nums}
+canvas{display:block;width:100%;aspect-ratio:1;margin-top:12px;border-radius:10px;background:#000}
+</style>
+</head>
+<body>
+<h1>speedtest-lab</h1>
+<div id="info"></div>
+<button id="run">Run</button>
+<div class="card"><div class="label">CPU single-thread</div><div class="score" id="s1">-</div><div class="detail" id="d1"></div></div>
+<div class="card"><div class="label">CPU multi-thread</div><div class="score" id="s2">-</div><div class="detail" id="d2"></div></div>
+<div class="card"><div class="label">GPU (WebGL2)</div><div class="score" id="s3">-</div><div class="detail" id="d3"></div></div>
+<canvas id="gl"></canvas>
+<script>
+const N = 150e6;      // CPU loop iterations per thread per run
+const RUNS = 3;       // keep the fastest run
+const SIZE = 1024;    // GPU render size (SIZE x SIZE)
+const ITER = 64;      // GPU loop iterations per pixel
+const THREADS = navigator.hardwareConcurrency || 4;
+
+const $ = id => document.getElementById(id);
+const set = (n, score, detail) => { $('s' + n).textContent = score; $('d' + n).textContent = detail; };
+
+const workerSrc = `
+function kernel(n){
+  const a = new Uint32Array(16384);
+  let x = 123456789, f = 0;
+  for (let i = 0; i < n; i++) {
+    x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+    a[x & 16383] += i;
+    f += Math.sqrt(x >>> 16);
+  }
+  return f + a[0];
+}
+onmessage = e => postMessage(kernel(e.data));`;
+const workerUrl = URL.createObjectURL(new Blob([workerSrc], {type: 'text/javascript'}));
+
+const runAll = (workers, n) => Promise.all(workers.map(w => new Promise(res => {
+  w.onmessage = res; w.postMessage(n);
+})));
+
+async function cpu(threads) {
+  const workers = Array.from({length: threads}, () => new Worker(workerUrl));
+  await runAll(workers, N / 20); // warm-up (JIT)
+  let best = Infinity;
+  for (let r = 0; r < RUNS; r++) {
+    const t = performance.now();
+    await runAll(workers, N);
+    best = Math.min(best, performance.now() - t);
+  }
+  workers.forEach(w => w.terminate());
+  return best;
+}
+
+const frame = () => new Promise(requestAnimationFrame);
+
+function initGL() {
+  const c = $('gl');
+  c.width = c.height = SIZE;
+  const gl = c.getContext('webgl2', {antialias: false, powerPreference: 'high-performance'});
+  if (!gl) return null;
+  const sh = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const p = gl.createProgram();
+  gl.attachShader(p, sh(gl.VERTEX_SHADER, `#version 300 es
+void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}`));
+  gl.attachShader(p, sh(gl.FRAGMENT_SHADER, `#version 300 es
+precision highp float;
+uniform float t;
+out vec4 o;
+void main(){
+  vec3 c=vec3(gl_FragCoord.xy/${SIZE / 2}.-1.,.5+.1*sin(t*.05));
+  for(int i=0;i<${ITER};i++) c=abs(c)/dot(c,c)-.6;
+  o=vec4(abs(c)*.5,1);
+}`));
+  gl.linkProgram(p);
+  gl.useProgram(p);
+  return {gl, u: gl.getUniformLocation(p, 't')};
+}
+
+function gpuName(gl) {
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  return gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+}
+
+async function gpu({gl, u}) {
+  const px = new Uint8Array(4);
+  const batch = (n, start) => {
+    const t = performance.now();
+    for (let i = 0; i < n; i++) { gl.uniform1f(u, start + i); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); // wait for the GPU
+    return performance.now() - t;
+  };
+  batch(2, 0); // warm-up
+  let frames = 1, ms = 0, t = 0;
+  while (true) {
+    await frame();
+    ms = batch(frames, t);
+    t += frames;
+    if (ms > 1000 || frames >= 8192) break;
+    frames *= 2;
+  }
+  return frames / ms * 1000;
+}
+
+let glCtx = null;
+try { glCtx = initGL(); } catch (e) { set(3, 'error', e.message); }
+$('info').textContent = `${THREADS} threads · GPU: ${glCtx ? gpuName(glCtx.gl) : 'ไม่มี WebGL2'}`;
+
+$('run').onclick = async () => {
+  const btn = $('run');
+  btn.disabled = true;
+  for (const n of [1, 2, 3]) set(n, '-', '');
+  try {
+    btn.textContent = 'กำลังเทสต์ CPU single...';
+    const ms1 = await cpu(1);
+    const single = N / ms1 / 1000;
+    set(1, single.toFixed(0), `${(ms1 / 1000).toFixed(2)} s · ${N / 1e6}M รอบ · หน่วย M ops/s`);
+
+    btn.textContent = `กำลังเทสต์ CPU ${THREADS} threads...`;
+    const ms2 = await cpu(THREADS);
+    const multi = N * THREADS / ms2 / 1000;
+    set(2, multi.toFixed(0), `${(ms2 / 1000).toFixed(2)} s · ${THREADS} threads · ${(multi / single).toFixed(1)}x ของ single`);
+
+    if (glCtx) {
+      btn.textContent = 'กำลังเทสต์ GPU...';
+      const fps = await gpu(glCtx);
+      set(3, (fps * SIZE * SIZE * ITER / 1e9).toFixed(1), `${fps.toFixed(0)} FPS ที่ ${SIZE}×${SIZE} · ${ITER} รอบ/พิกเซล · หน่วย G ops/s`);
+    }
+  } catch (e) {
+    alert(e.message);
+  }
+  btn.textContent = 'Run';
+  btn.disabled = false;
+};
+</script>
+</body>
+</html>
