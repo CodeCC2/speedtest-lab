@@ -125,6 +125,7 @@ async function gpu({gl, u}) {
 let glCtx = null;
 try { glCtx = initGL(); } catch (e) { set(3, 'error', e.message); }
 $('info').textContent = `${THREADS} threads · GPU: ${glCtx ? gpuName(glCtx.gl) : 'ไม่มี WebGL2'}`;
+if (!glCtx) $('gl').hidden = true;
 
 $('run').onclick = async () => {
   const btn = $('run');
@@ -145,6 +146,8 @@ $('run').onclick = async () => {
       btn.textContent = 'กำลังเทสต์ GPU...';
       const fps = await gpu(glCtx);
       set(3, (fps * SIZE * SIZE * ITER / 1e9).toFixed(1), `${fps.toFixed(0)} FPS ที่ ${SIZE}×${SIZE} · ${ITER} รอบ/พิกเซล · หน่วย G ops/s`);
+    } else {
+      set(3, '-', 'เบราว์เซอร์นี้ไม่รองรับ WebGL2');
     }
   } catch (e) {
     alert(e.message);
